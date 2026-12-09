@@ -51,11 +51,10 @@ function relayPath(parsed: ParsedWebhook, title: string): string {
   return title ? `${path}?title=${encodeURIComponent(title)}` : path;
 }
 
-// The form state lives in signals outside the components: only the
+// The form values live in signals outside the components: only the
 // components that read a signal re-render, and <App /> itself never does.
 const webhookUrl = signal(getWebhookUrlFromLocation());
 const title = signal(getTitleFromLocation());
-const copyState = signal<CopyState>("idle");
 
 const parsed = computed(() => parseWebhookUrl(webhookUrl.value));
 const isValid = computed(() => webhookUrl.value === "" || parsed.value.ok);
@@ -82,30 +81,6 @@ const outputText = computed(() => {
   if (parsed.value.ok) return generatedUrl.value;
   return webhookUrl.value ? parsed.value.error : "Please paste your Discord webhook URL";
 });
-
-let copyResetTimer: number | undefined;
-
-function showCopyResult(state: Exclude<CopyState, "idle">) {
-  copyState.value = state;
-  window.clearTimeout(copyResetTimer);
-  copyResetTimer = window.setTimeout(
-    () => {
-      copyState.value = "idle";
-    },
-    state === "copied" ? 1500 : 2000,
-  );
-}
-
-async function copyToClipboard() {
-  if (!generatedUrl.value) return;
-  try {
-    await navigator.clipboard.writeText(generatedUrl.value);
-    showCopyResult("copied");
-  } catch (err) {
-    console.error("Failed to copy:", err);
-    showCopyResult("failed");
-  }
-}
 
 function GitHubIcon() {
   return (
@@ -384,8 +359,36 @@ function TitleField() {
 }
 
 function GeneratedUrl() {
+  const copyState = signal<CopyState>("idle");
   const canCopy = parsed.value.ok;
   const copied = copyState.value;
+
+  // Show the copy result for a moment, then go back to the copy icon. The
+  // timer is cleared when the state changes again or the component unmounts.
+  effect(() => {
+    const state = copyState.value;
+    const timer =
+      state === "idle"
+        ? undefined
+        : window.setTimeout(
+            () => {
+              copyState.value = "idle";
+            },
+            state === "copied" ? 1500 : 2000,
+          );
+    return () => window.clearTimeout(timer);
+  });
+
+  const copyToClipboard = async () => {
+    if (!generatedUrl.value) return;
+    try {
+      await navigator.clipboard.writeText(generatedUrl.value);
+      copyState.value = "copied";
+    } catch (err) {
+      console.error("Failed to copy:", err);
+      copyState.value = "failed";
+    }
+  };
 
   return (
     <div style={{ marginTop: "2rem" }}>
