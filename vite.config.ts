@@ -1,38 +1,26 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
-import { defineConfig, lazyPlugins } from "vite-plus";
+import { defineConfig } from "vite-plus";
 
-export default defineConfig(({ mode }) => ({
-  fmt: {
-    ignorePatterns: [
-      "dist/**",
-      ".wrangler/**",
-      "worker-configuration.d.ts",
-      "skills-lock.json",
-      ".agents/**",
-      ".claude/**",
-      "pnpm-lock.yaml",
-    ],
-  },
+export default defineConfig({
+  plugins: [cloudflareTest({ config: true }), cloudflare()],
+  // Oxlint, with type-aware rules and type checking (replaces tsc --noEmit).
   lint: {
-    ignorePatterns: [
-      "dist/**",
-      ".wrangler/**",
-      "worker-configuration.d.ts",
-      "skills-lock.json",
-      ".agents/**",
-      ".claude/**",
-    ],
-    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
-    rules: {
-      "vite-plus/prefer-vite-plus-imports": "error",
-      "typescript/no-non-null-assertion": "warn",
+    plugins: ["typescript", "unicorn", "oxc", "import"],
+    categories: {
+      correctness: "error",
+      suspicious: "warn",
     },
+    ignorePatterns: [".cloudflare/**"],
+    jsPlugins: [{ name: "vite-plus", specifier: "vite-plus/oxlint-plugin" }],
+    rules: { "vite-plus/prefer-vite-plus-imports": "error" },
+    overrides: [
+      {
+        // Test fixtures are partial Notion payloads cast to the full types.
+        files: ["test/**"],
+        rules: { "typescript/no-unsafe-type-assertion": "off" },
+      },
+    ],
     options: { typeAware: true, typeCheck: true },
   },
-  plugins: lazyPlugins(() =>
-    mode === "test"
-      ? [cloudflareTest({ wrangler: { configPath: "./wrangler.jsonc" } })]
-      : [cloudflare()],
-  ),
-}));
+});

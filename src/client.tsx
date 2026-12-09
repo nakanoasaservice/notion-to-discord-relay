@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "hono/jsx";
 import { render } from "hono/jsx/dom";
+import { computed, effect, signal } from "hono/jsx/signal";
 
 type ParsedWebhook =
   | { ok: true; webhookId: string; webhookToken: string }
   | { ok: false; error: string };
+
+type CopyState = "idle" | "copied" | "failed";
 
 function parseWebhookUrl(input: string): ParsedWebhook {
   let url: URL;
@@ -38,33 +40,71 @@ function getWebhookUrlFromLocation(): string {
   return `https://discord.com/api/webhooks/${webhookId}/${webhookToken}`;
 }
 
-function getTitleFromUrl(): string {
-  const searchParams = new URLSearchParams(window.location.search);
-  return searchParams.get("title") || "";
+function getTitleFromLocation(): string {
+  return new URLSearchParams(window.location.search).get("title") ?? "";
 }
 
-// Update URL based on form values
-function updateUrl(parsed: ParsedWebhook, title: string) {
-  if (typeof window === "undefined") return;
+// Path and query of this relay for the given form values. It is both the
+// address of the settings page and, behind the origin, the URL for Notion.
+function relayPath(parsed: ParsedWebhook, title: string): string {
+  const path = parsed.ok ? `/${parsed.webhookId}/${parsed.webhookToken}` : "/";
+  return title ? `${path}?title=${encodeURIComponent(title)}` : path;
+}
 
-  let newUrl: string;
-  if (parsed.ok) {
-    const searchParams = new URLSearchParams();
-    if (title) {
-      searchParams.set("title", title);
-    }
-    const query = searchParams.toString();
-    newUrl = `/${parsed.webhookId}/${parsed.webhookToken}${query ? `?${query}` : ""}`;
-  } else {
-    newUrl = title ? `/?title=${encodeURIComponent(title)}` : "/";
+// The form state lives in signals outside the components: only the
+// components that read a signal re-render, and <App /> itself never does.
+const webhookUrl = signal(getWebhookUrlFromLocation());
+const title = signal(getTitleFromLocation());
+const copyState = signal<CopyState>("idle");
+
+const parsed = computed(() => parseWebhookUrl(webhookUrl.value));
+const isValid = computed(() => webhookUrl.value === "" || parsed.value.ok);
+const generatedUrl = computed(() =>
+  parsed.value.ok ? window.location.origin + relayPath(parsed.value, title.value) : "",
+);
+
+// Keep the address bar in sync with the form values.
+effect(() => {
+  const newUrl = relayPath(parsed.value, title.value);
+  if (window.location.pathname + window.location.search !== newUrl) {
+    window.history.replaceState(null, "", newUrl);
   }
+});
 
-  // Don't update if the URL is the same
-  if (window.location.pathname + window.location.search === newUrl) {
-    return;
+// Follow URL changes made by the browser (back/forward).
+window.addEventListener("popstate", () => {
+  webhookUrl.value = getWebhookUrlFromLocation();
+  title.value = getTitleFromLocation();
+});
+
+// What the output box shows: the URL for Notion, or why there is none yet.
+const outputText = computed(() => {
+  if (parsed.value.ok) return generatedUrl.value;
+  return webhookUrl.value ? parsed.value.error : "Please paste your Discord webhook URL";
+});
+
+let copyResetTimer: number | undefined;
+
+function showCopyResult(state: Exclude<CopyState, "idle">) {
+  copyState.value = state;
+  window.clearTimeout(copyResetTimer);
+  copyResetTimer = window.setTimeout(
+    () => {
+      copyState.value = "idle";
+    },
+    state === "copied" ? 1500 : 2000,
+  );
+}
+
+async function copyToClipboard() {
+  if (!generatedUrl.value) return;
+  try {
+    await navigator.clipboard.writeText(generatedUrl.value);
+    showCopyResult("copied");
+  } catch (err) {
+    console.error("Failed to copy:", err);
+    showCopyResult("failed");
   }
-
-  window.history.replaceState(null, "", newUrl);
 }
 
 function GitHubIcon() {
@@ -238,72 +278,190 @@ function CopyIcon() {
   );
 }
 
+function setOpacity(target: EventTarget | null, opacity: string) {
+  if (target instanceof HTMLElement) target.style.opacity = opacity;
+}
+
+function WebhookUrlField() {
+  return (
+    <div style={{ flex: "1 1 300px" }}>
+      <label
+        htmlFor="webhookUrl"
+        style={{
+          display: "block",
+          marginBottom: "0.5rem",
+          fontWeight: "bold",
+        }}
+      >
+        Discord Webhook URL <span style={{ color: "red" }}>*</span>
+      </label>
+      <input
+        type="url"
+        id="webhookUrl"
+        placeholder="https://discord.com/api/webhooks/.../..."
+        value={webhookUrl.value}
+        onInput={(e) => {
+          if (e.currentTarget instanceof HTMLInputElement) {
+            webhookUrl.value = e.currentTarget.value;
+          }
+        }}
+        style={{
+          width: "100%",
+          padding: "0.75rem",
+          borderRadius: "4px",
+          border: `1px solid ${isValid.value ? "#ccc" : "#d32f2f"}`,
+          fontSize: "0.9rem",
+          fontFamily: "monospace",
+          boxSizing: "border-box",
+        }}
+      />
+      <small
+        style={{
+          color: "#666",
+          display: "block",
+          marginTop: "0.25rem",
+        }}
+      >
+        Channel Settings → Integrations → Webhooks
+      </small>
+    </div>
+  );
+}
+
+function TitleField() {
+  return (
+    <div style={{ flex: "1 1 300px" }}>
+      <label
+        htmlFor="title"
+        style={{
+          display: "block",
+          marginBottom: "0.5rem",
+          fontWeight: "bold",
+        }}
+      >
+        Custom Title (Optional)
+      </label>
+      <textarea
+        id="title"
+        rows={1}
+        value={title.value}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+          }
+        }}
+        onInput={(e) => {
+          if (e.currentTarget instanceof HTMLTextAreaElement) {
+            title.value = e.currentTarget.value.replace(/\n/g, "");
+          }
+        }}
+        placeholder="e.g. Task Updated"
+        style={{
+          width: "100%",
+          padding: "0.75rem",
+          borderRadius: "4px",
+          border: "1px solid #ccc",
+          fontSize: "1rem",
+          boxSizing: "border-box",
+          resize: "none",
+          overflowWrap: "break-word",
+          wordBreak: "break-word",
+          whiteSpace: "pre-wrap",
+          fieldSizing: "content",
+        }}
+      />
+      <small
+        style={{
+          color: "#666",
+          display: "block",
+          marginTop: "0.25rem",
+        }}
+      >
+        A title to display at the top of the Discord embed.
+      </small>
+    </div>
+  );
+}
+
+function GeneratedUrl() {
+  const canCopy = parsed.value.ok;
+  const copied = copyState.value;
+
+  return (
+    <div style={{ marginTop: "2rem" }}>
+      <label
+        htmlFor="generatedUrl"
+        style={{
+          display: "block",
+          marginBottom: "0.5rem",
+          fontWeight: "bold",
+          color: isValid.value ? "#2e7d32" : "#d32f2f",
+        }}
+      >
+        {isValid.value ? "Your Webhook URL" : "Invalid Webhook URL"}
+      </label>
+      <div
+        style={{
+          display: "flex",
+          gap: "0.5rem",
+        }}
+      >
+        <button
+          type="button"
+          onClick={copyToClipboard}
+          disabled={!canCopy}
+          aria-label="Copy Webhook URL"
+          style={{
+            flex: "1 1 0",
+            minWidth: "0",
+            display: "flex",
+            alignItems: "center",
+            padding: "0.75rem 0.875rem",
+            backgroundColor: "#fff",
+            borderRadius: "6px",
+            fontSize: "0.9rem",
+            wordBreak: "break-all",
+            border: "1px solid #ddd",
+            fontFamily: "monospace",
+            minHeight: "2.75rem",
+            color: canCopy ? "#333" : "#999",
+            cursor: canCopy ? "pointer" : "not-allowed",
+            boxSizing: "border-box",
+            textAlign: "left",
+            appearance: "none",
+          }}
+        >
+          {outputText}
+        </button>
+        <button
+          type="button"
+          onClick={copyToClipboard}
+          disabled={!canCopy}
+          style={{
+            padding: "0.75rem",
+            backgroundColor: !canCopy ? "#a5d6a7" : copied === "failed" ? "#d32f2f" : "#2e7d32",
+            color: "white",
+            border: "none",
+            borderRadius: "4px",
+            cursor: canCopy ? "pointer" : "not-allowed",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            minWidth: "44px",
+            width: "44px",
+          }}
+          aria-label={
+            copied === "copied" ? "Copied" : copied === "failed" ? "Failed to copy" : "Copy URL"
+          }
+        >
+          {copied === "copied" ? <CheckIcon /> : copied === "failed" ? <CrossIcon /> : <CopyIcon />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function App() {
-  const [webhookUrl, setWebhookUrl] = useState(() => getWebhookUrlFromLocation());
-  const [title, setTitle] = useState(() => getTitleFromUrl());
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
-
-  const parsed = useMemo(() => parseWebhookUrl(webhookUrl), [webhookUrl]);
-  const isValid = webhookUrl === "" || parsed.ok;
-
-  const generatedUrl = useMemo(() => {
-    const origin = typeof window !== "undefined" ? window.location.origin : "";
-    const baseUrl = origin || "https://your-worker.workers.dev";
-
-    if (!parsed.ok) {
-      let url = `${baseUrl}/{WEBHOOK_ID}/{WEBHOOK_TOKEN}`;
-      if (title) {
-        url += `?title=${encodeURIComponent(title)}`;
-      }
-      return url;
-    }
-
-    let url = `${baseUrl}/${parsed.webhookId}/${parsed.webhookToken}`;
-    if (title) {
-      url += `?title=${encodeURIComponent(title)}`;
-    }
-    return url;
-  }, [parsed, title]);
-
-  const copyToClipboard = useCallback(async () => {
-    if (!parsed.ok) return;
-    try {
-      await navigator.clipboard.writeText(generatedUrl);
-      setCopyState("copied");
-    } catch (err) {
-      console.error("Failed to copy:", err);
-      setCopyState("failed");
-    }
-  }, [parsed, generatedUrl]);
-
-  // Update URL when form values change
-  useEffect(() => {
-    updateUrl(parsed, title);
-  }, [parsed, title]);
-
-  // Listen to popstate event to detect URL changes (browser back/forward)
-  useEffect(() => {
-    const handlePopState = () => {
-      setWebhookUrl(getWebhookUrlFromLocation());
-      setTitle(getTitleFromUrl());
-    };
-
-    window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
-
-  // Reset copy state after delay
-  useEffect(() => {
-    if (copyState === "idle") return;
-
-    const timeoutId = window.setTimeout(
-      () => setCopyState("idle"),
-      copyState === "copied" ? 1500 : 2000,
-    );
-
-    return () => window.clearTimeout(timeoutId);
-  }, [copyState]);
-
   return (
     <div
       style={{
@@ -337,12 +495,8 @@ function App() {
               textDecoration: "none",
               transition: "opacity 0.2s",
             }}
-            onMouseEnter={(e) => {
-              (e.currentTarget as HTMLElement).style.opacity = "0.7";
-            }}
-            onMouseLeave={(e) => {
-              (e.currentTarget as HTMLElement).style.opacity = "1";
-            }}
+            onMouseEnter={(e) => setOpacity(e.currentTarget, "0.7")}
+            onMouseLeave={(e) => setOpacity(e.currentTarget, "1")}
           >
             <GitHubIcon />
           </a>
@@ -463,192 +617,17 @@ function App() {
               marginBottom: "1.5rem",
             }}
           >
-            <div style={{ flex: "1 1 300px" }}>
-              <label
-                htmlFor="webhookUrl"
-                style={{
-                  display: "block",
-                  marginBottom: "0.5rem",
-                  fontWeight: "bold",
-                }}
-              >
-                Discord Webhook URL <span style={{ color: "red" }}>*</span>
-              </label>
-              <input
-                type="url"
-                id="webhookUrl"
-                placeholder="https://discord.com/api/webhooks/.../..."
-                value={webhookUrl}
-                onInput={(e) => setWebhookUrl((e.target as HTMLInputElement).value)}
-                style={{
-                  width: "100%",
-                  padding: "0.75rem",
-                  borderRadius: "4px",
-                  border: `1px solid ${isValid ? "#ccc" : "#d32f2f"}`,
-                  fontSize: "0.9rem",
-                  fontFamily: "monospace",
-                  boxSizing: "border-box",
-                }}
-              />
-              <small
-                style={{
-                  color: "#666",
-                  display: "block",
-                  marginTop: "0.25rem",
-                }}
-              >
-                Channel Settings → Integrations → Webhooks
-              </small>
-            </div>
-
-            <div style={{ flex: "1 1 300px" }}>
-              <label
-                htmlFor="title"
-                style={{
-                  display: "block",
-                  marginBottom: "0.5rem",
-                  fontWeight: "bold",
-                }}
-              >
-                Custom Title (Optional)
-              </label>
-              <textarea
-                id="title"
-                rows={1}
-                value={title}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                  }
-                }}
-                onInput={(e) => {
-                  const target = e.currentTarget as HTMLTextAreaElement;
-                  if (target) {
-                    const valueWithoutNewlines = target.value.replace(/\n/g, "");
-                    setTitle(valueWithoutNewlines);
-                  }
-                }}
-                placeholder="e.g. Task Updated"
-                style={{
-                  width: "100%",
-                  padding: "0.75rem",
-                  borderRadius: "4px",
-                  border: "1px solid #ccc",
-                  fontSize: "1rem",
-                  boxSizing: "border-box",
-                  resize: "none",
-                  overflowWrap: "break-word",
-                  wordBreak: "break-word",
-                  whiteSpace: "pre-wrap",
-                  fieldSizing: "content",
-                }}
-              />
-              <small
-                style={{
-                  color: "#666",
-                  display: "block",
-                  marginTop: "0.25rem",
-                }}
-              >
-                A title to display at the top of the Discord embed.
-              </small>
-            </div>
+            <WebhookUrlField />
+            <TitleField />
           </div>
 
-          <div style={{ marginTop: "2rem" }}>
-            <label
-              htmlFor="generatedUrl"
-              style={{
-                display: "block",
-                marginBottom: "0.5rem",
-                fontWeight: "bold",
-                color: isValid ? "#2e7d32" : "#d32f2f",
-              }}
-            >
-              {isValid ? "Your Webhook URL" : "Invalid Webhook URL"}
-            </label>
-            <div
-              style={{
-                display: "flex",
-                gap: "0.5rem",
-              }}
-            >
-              <button
-                type="button"
-                onClick={copyToClipboard}
-                disabled={!parsed.ok}
-                aria-label="Copy Webhook URL"
-                style={{
-                  flex: "1 1 0",
-                  minWidth: "0",
-                  display: "flex",
-                  alignItems: "center",
-                  padding: "0.75rem 0.875rem",
-                  backgroundColor: "#fff",
-                  borderRadius: "6px",
-                  fontSize: "0.9rem",
-                  wordBreak: "break-all",
-                  border: "1px solid #ddd",
-                  fontFamily: "monospace",
-                  minHeight: "2.75rem",
-                  color: parsed.ok ? "#333" : "#999",
-                  cursor: parsed.ok ? "pointer" : "not-allowed",
-                  boxSizing: "border-box",
-                  textAlign: "left",
-                  appearance: "none",
-                }}
-              >
-                {parsed.ok
-                  ? generatedUrl
-                  : webhookUrl
-                    ? parsed.error
-                    : "Please paste your Discord webhook URL"}
-              </button>
-              <button
-                type="button"
-                onClick={copyToClipboard}
-                disabled={!parsed.ok}
-                style={{
-                  padding: "0.75rem",
-                  backgroundColor: !parsed.ok
-                    ? "#a5d6a7"
-                    : copyState === "failed"
-                      ? "#d32f2f"
-                      : "#2e7d32",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "4px",
-                  cursor: !parsed.ok ? "not-allowed" : "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  minWidth: "44px",
-                  width: "44px",
-                }}
-                aria-label={
-                  copyState === "copied"
-                    ? "Copied"
-                    : copyState === "failed"
-                      ? "Failed to copy"
-                      : "Copy URL"
-                }
-              >
-                {copyState === "copied" ? (
-                  <CheckIcon />
-                ) : copyState === "failed" ? (
-                  <CrossIcon />
-                ) : (
-                  <CopyIcon />
-                )}
-              </button>
-            </div>
-          </div>
+          <GeneratedUrl />
         </section>
       </main>
     </div>
   );
 }
 
-// oxlint-disable-next-line typescript/no-non-null-assertion -- root is guaranteed to be in the document
-const root = document.getElementById("root")!;
+const root = document.getElementById("root");
+if (!root) throw new Error("index.html has no #root element");
 render(<App />, root);
