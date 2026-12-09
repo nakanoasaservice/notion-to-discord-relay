@@ -1,11 +1,10 @@
 import { render } from "hono/jsx/dom";
 import { computed, effect, signal } from "hono/jsx/signal";
+import type { ReadonlySignal, Signal } from "hono/jsx/signal";
 
 type ParsedWebhook =
   | { ok: true; webhookId: string; webhookToken: string }
   | { ok: false; error: string };
-
-type CopyState = "idle" | "copied" | "failed";
 
 function parseWebhookUrl(input: string): ParsedWebhook {
   let url: URL;
@@ -50,37 +49,6 @@ function relayPath(parsed: ParsedWebhook, title: string): string {
   const path = parsed.ok ? `/${parsed.webhookId}/${parsed.webhookToken}` : "/";
   return title ? `${path}?title=${encodeURIComponent(title)}` : path;
 }
-
-// The form values live in signals outside the components: only the
-// components that read a signal re-render, and <App /> itself never does.
-const webhookUrl = signal(getWebhookUrlFromLocation());
-const title = signal(getTitleFromLocation());
-
-const parsed = computed(() => parseWebhookUrl(webhookUrl.value));
-const isValid = computed(() => webhookUrl.value === "" || parsed.value.ok);
-const generatedUrl = computed(() =>
-  parsed.value.ok ? window.location.origin + relayPath(parsed.value, title.value) : "",
-);
-
-// Keep the address bar in sync with the form values.
-effect(() => {
-  const newUrl = relayPath(parsed.value, title.value);
-  if (window.location.pathname + window.location.search !== newUrl) {
-    window.history.replaceState(null, "", newUrl);
-  }
-});
-
-// Follow URL changes made by the browser (back/forward).
-window.addEventListener("popstate", () => {
-  webhookUrl.value = getWebhookUrlFromLocation();
-  title.value = getTitleFromLocation();
-});
-
-// What the output box shows: the URL for Notion, or why there is none yet.
-const outputText = computed(() => {
-  if (parsed.value.ok) return generatedUrl.value;
-  return webhookUrl.value ? parsed.value.error : "Please paste your Discord webhook URL";
-});
 
 function GitHubIcon() {
   return (
@@ -253,11 +221,41 @@ function CopyIcon() {
   );
 }
 
-function setOpacity(target: EventTarget | null, opacity: string) {
-  if (target instanceof HTMLElement) target.style.opacity = opacity;
+function GitHubLink() {
+  const hovered = signal(false);
+
+  return (
+    <a
+      href="https://github.com/nakanoasaservice/notion-to-discord-relay"
+      target="_blank"
+      rel="noreferrer"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        color: "#37352f",
+        textDecoration: "none",
+        transition: "opacity 0.2s",
+        opacity: hovered.value ? 0.7 : 1,
+      }}
+      onMouseEnter={() => {
+        hovered.value = true;
+      }}
+      onMouseLeave={() => {
+        hovered.value = false;
+      }}
+    >
+      <GitHubIcon />
+    </a>
+  );
 }
 
-function WebhookUrlField() {
+function WebhookUrlField({
+  webhookUrl,
+  isValid,
+}: {
+  webhookUrl: Signal<string>;
+  isValid: ReadonlySignal<boolean>;
+}) {
   return (
     <div style={{ flex: "1 1 300px" }}>
       <label
@@ -303,7 +301,7 @@ function WebhookUrlField() {
   );
 }
 
-function TitleField() {
+function TitleField({ title }: { title: Signal<string> }) {
   return (
     <div style={{ flex: "1 1 300px" }}>
       <label
@@ -358,8 +356,25 @@ function TitleField() {
   );
 }
 
-function GeneratedUrl() {
-  const copyState = signal<CopyState>("idle");
+function GeneratedUrl({
+  parsed,
+  title,
+  isValid,
+}: {
+  parsed: ReadonlySignal<ParsedWebhook>;
+  title: ReadonlySignal<string>;
+  isValid: ReadonlySignal<boolean>;
+}) {
+  const copyState = signal<"idle" | "copied" | "failed">("idle");
+  const generatedUrl = computed(() =>
+    parsed.value.ok ? window.location.origin + relayPath(parsed.value, title.value) : "",
+  );
+  // What the output box shows: the URL for Notion, or why there is none yet.
+  // An invalid URL that still counts as valid is the empty input.
+  const outputText = computed(() => {
+    if (parsed.value.ok) return generatedUrl.value;
+    return isValid.value ? "Please paste your Discord webhook URL" : parsed.value.error;
+  });
   const canCopy = parsed.value.ok;
   const copied = copyState.value;
 
@@ -465,6 +480,31 @@ function GeneratedUrl() {
 }
 
 function App() {
+  // The form values. <App /> only hands the signals to the components that
+  // read them, so those re-render and <App /> itself never does.
+  const webhookUrl = signal(getWebhookUrlFromLocation());
+  const title = signal(getTitleFromLocation());
+  const parsed = computed(() => parseWebhookUrl(webhookUrl.value));
+  const isValid = computed(() => webhookUrl.value === "" || parsed.value.ok);
+
+  // Keep the address bar in sync with the form values.
+  effect(() => {
+    const newUrl = relayPath(parsed.value, title.value);
+    if (window.location.pathname + window.location.search !== newUrl) {
+      window.history.replaceState(null, "", newUrl);
+    }
+  });
+
+  // Follow URL changes made by the browser (back/forward).
+  const onPopState = () => {
+    webhookUrl.value = getWebhookUrlFromLocation();
+    title.value = getTitleFromLocation();
+  };
+  effect(() => {
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  });
+
   return (
     <div
       style={{
@@ -487,22 +527,7 @@ function App() {
             marginBottom: "1rem",
           }}
         >
-          <a
-            href="https://github.com/nakanoasaservice/notion-to-discord-relay"
-            target="_blank"
-            rel="noreferrer"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              color: "#37352f",
-              textDecoration: "none",
-              transition: "opacity 0.2s",
-            }}
-            onMouseEnter={(e) => setOpacity(e.currentTarget, "0.7")}
-            onMouseLeave={(e) => setOpacity(e.currentTarget, "1")}
-          >
-            <GitHubIcon />
-          </a>
+          <GitHubLink />
           <a
             href="https://deploy.workers.cloudflare.com/?url=https%3A%2F%2Fgithub.com%2Fnakanoasaservice%2Fnotion-to-discord-relay"
             target="_blank"
@@ -620,11 +645,11 @@ function App() {
               marginBottom: "1.5rem",
             }}
           >
-            <WebhookUrlField />
-            <TitleField />
+            <WebhookUrlField webhookUrl={webhookUrl} isValid={isValid} />
+            <TitleField title={title} />
           </div>
 
-          <GeneratedUrl />
+          <GeneratedUrl parsed={parsed} title={title} isValid={isValid} />
         </section>
       </main>
     </div>
