@@ -1,6 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { exports } from "cloudflare:workers";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import app from "../src/index";
+function postWebhook(pathAndQuery: string, payload: unknown) {
+  return exports.default.fetch(`https://example.com${pathAndQuery}`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// The JSON body of the request the worker sent to Discord.
+function sentBody(init: RequestInit | undefined) {
+  if (typeof init?.body !== "string") throw new Error("Expected a JSON request body");
+  return JSON.parse(init.body);
+}
 
 function titleProperty(content: string) {
   return {
@@ -34,40 +46,35 @@ const notionPayload = {
 };
 
 describe("Notion to Discord Relay worker", () => {
-  let mockFetch: ReturnType<typeof vi.fn>;
+  const mockFetch = vi.spyOn(globalThis, "fetch");
 
   beforeEach(() => {
-    mockFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      text: async () => "",
-    });
-    globalThis.fetch = mockFetch as unknown as typeof globalThis.fetch;
+    mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
+  });
+
+  afterEach(() => {
+    mockFetch.mockReset();
   });
 
   it("forwards the Notion payload as a Discord embed", async () => {
-    const response = await app.request("/AAAA1234/BBBB5678?title=Task%20Updated", {
-      method: "POST",
-      body: JSON.stringify(notionPayload),
-    });
+    const response = await postWebhook("/AAAA1234/BBBB5678?title=Task%20Updated", notionPayload);
 
     expect(response.status).toBe(204);
     expect(mockFetch).toHaveBeenCalledTimes(1);
 
-    const [calledUrl, init] = mockFetch.mock.calls[0] as [URL | string, RequestInit];
+    const [url, init] = mockFetch.mock.calls[0] ?? [];
 
-    const url = new URL(String(calledUrl));
+    if (!(url instanceof URL)) throw new Error("Expected fetch to be called with a URL");
     expect(url.origin).toBe("https://discord.com");
     expect(url.pathname).toBe("/api/webhooks/AAAA1234/BBBB5678");
     expect(url.searchParams.get("with_components")).toBe("true");
 
-    expect(init.method).toBe("POST");
-    expect(init.headers).toMatchObject({
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toMatchObject({
       "Content-Type": "application/json",
     });
 
-    if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
-    const body = JSON.parse(init.body);
+    const body = sentBody(init);
     const embed = body.embeds[0];
     expect(embed.title).toBe("Task Updated");
     expect(embed.url).toBe("https://example.com");
@@ -90,16 +97,11 @@ describe("Notion to Discord Relay worker", () => {
   });
 
   it("omits the embed title when no title is given", async () => {
-    const response = await app.request("/AAAA1234/BBBB5678", {
-      method: "POST",
-      body: JSON.stringify(notionPayload),
-    });
+    const response = await postWebhook("/AAAA1234/BBBB5678", notionPayload);
 
     expect(response.status).toBe(204);
 
-    const init = mockFetch.mock.calls[0]?.[1] as RequestInit;
-    if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
-    const body = JSON.parse(init.body);
+    const body = sentBody(mockFetch.mock.calls[0]?.[1]);
     expect(body.embeds[0].title).toBeUndefined();
   });
 
@@ -108,18 +110,13 @@ describe("Notion to Discord Relay worker", () => {
       Array.from({ length: 30 }, (_, i) => [`prop-${i}`, titleProperty(`value-${i}`)]),
     );
 
-    const response = await app.request("/AAAA1234/BBBB5678", {
-      method: "POST",
-      body: JSON.stringify({
-        data: { url: "https://example.com", properties },
-      }),
+    const response = await postWebhook("/AAAA1234/BBBB5678", {
+      data: { url: "https://example.com", properties },
     });
 
     expect(response.status).toBe(204);
 
-    const init = mockFetch.mock.calls[0]?.[1] as RequestInit;
-    if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
-    const body = JSON.parse(init.body);
+    const body = sentBody(mockFetch.mock.calls[0]?.[1]);
     expect(body.embeds[0].fields).toHaveLength(25);
   });
 });
